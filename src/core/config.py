@@ -21,7 +21,8 @@ class Settings(BaseSettings):
     DB_USER: str
     DB_PASS: str
     DB_NAME: str
-    DB_PORT: int
+    DB_HOST: str = ""  # Имя контейнера базы данных из другого проекта
+    DB_PORT: int = 5432
     DATABASE_ECHO: bool
 
     # Logging settings
@@ -75,11 +76,8 @@ class Settings(BaseSettings):
 
     @property
     def async_database_url(self):
-        return f"postgresql+asyncpg://{self.DB_USER}:{self.DB_PASS}@{self.DB_HOST}:5432/{self.DB_NAME}"
-
-    @property
-    def DB_HOST(self):
-        return f"{self.APP_NAME}_db"
+        db_host = self.DB_HOST or f"{self.APP_NAME}_db"
+        return f"postgresql+asyncpg://{self.DB_USER}:{self.DB_PASS}@{db_host}:{self.DB_PORT}/{self.DB_NAME}"
 
 
 settings = Settings()
