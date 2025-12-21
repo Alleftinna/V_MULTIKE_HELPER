@@ -154,6 +154,7 @@ EMAIL_REQUEST_MESSAGE = "Я помогу вам найти ваши видеоп
 SUPPORT_EMAIL = "info@ostrov-pozdravleniy.ru"
 ORDER_NOT_FOUND_MESSAGE = f"Заказ не найден. Свяжитесь с тех поддержкой по email {SUPPORT_EMAIL}"
 ORDER_ERROR_MESSAGE = f"Что то пошло не так. Свяжитесь с тех поддержкой по email {SUPPORT_EMAIL}"
+SEARCHING_MESSAGE = "Уже ищу ваши видео, ожидайте."
 
 
 def _is_valid_email(email: str) -> bool:
@@ -331,6 +332,9 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                         order_id = int(start_param.strip())
                         logger.info(f"Looking for order with id: {order_id}")
                         
+                        # Отправляем сообщение о начале поиска
+                        await tg_client.send_message(chat_id, SEARCHING_MESSAGE)
+                        
                         # Ищем заказ в MySQL базе
                         order_row = await _find_order_by_id(order_id)
                         
@@ -375,6 +379,9 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                         "Пожалуйста, введите корректный email адрес. Пример: example@mail.ru",
                     )
                     return
+                
+                # Отправляем сообщение о начале поиска
+                await tg_client.send_message(chat_id, SEARCHING_MESSAGE)
                 
                 # Ищем все заказы по email
                 orders = await _find_orders_by_email(email)
@@ -422,6 +429,9 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                         )
                         return
                     
+                    # Отправляем сообщение о начале поиска
+                    await tg_client.send_message(chat_id, SEARCHING_MESSAGE)
+                    
                     # Ищем заказ по ID
                     order_row = await _find_order_by_id(order_id)
                     await StateService.clear_draft_answers(session, state)
@@ -457,6 +467,9 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 
                 if extracted_email:
                     logger.info(f"Extracted email from message: {extracted_email}")
+                    # Отправляем сообщение о начале поиска
+                    await tg_client.send_message(chat_id, SEARCHING_MESSAGE)
+                    
                     # Ищем все заказы по email
                     orders = await _find_orders_by_email(extracted_email)
                     
