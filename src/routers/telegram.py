@@ -203,8 +203,8 @@ async def _process_order_result(
     ext_id = order_row.get("id")
     video_url = order_row.get("url_to_video")
     
-    # Статус = "111" - готово, отдаем видео
-    if status_int == 111 or status_str == "111":
+    # Статус = "7" - готово, отдаем видео
+    if status_int == 7 or status_str == "7":
         if video_url:
             try:
                 await tg_client.send_video(
@@ -222,8 +222,8 @@ async def _process_order_result(
         await StateService.set_waiting_answer_key(session, state, None)
         return False
     
-    # Статус = "7" - в очереди, ставим задачу на проверку
-    if status_int == 7 or status_str == "7":
+    # Статус = "111" - заказ поступил, но не готов, ставим задачу на проверку
+    if status_int == 111 or status_str == "111":
         await tg_client.send_message(
             chat_id,
             f"Заказ №{ext_id} найден, но видео еще не готово. Мы отправим вам видео, как только оно будет готово.",
