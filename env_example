@@ -1,0 +1,12 @@
+APP_NAME=APP_NAME
+HOST_PORT=8899
+DB_NAME=postgres
+DB_USER=USER
+DB_PORT=5435
+DB_PASS=password
+DATABASE_ECHO=1
+DEBUG=1
+S3_ENDPOINT_URL=https://storage.yandexcloud.net/
+S3_ACCESS_KEY=afwfAWF
+S3_SECRET_KEY=Yawfawfawf
+S3_BUCKET_NAME=awfawfaw

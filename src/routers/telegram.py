@@ -1,0 +1,351 @@
+from typing import Any, Dict, List, Tuple
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.core.database import get_session
+from src.core.config import settings
+from src.integrations.telegram_client import tg_client
+from src.integrations.mysql import mysql_client
+from src.models.buttons import Button
+from src.services.state import StateService
+from src.core.logger import logger
+from src.core.main_scheduler import scheduler
+from src.tasks.external_orders import task_check_single_order
+import re
+
+router = APIRouter(prefix="/telegram", tags=["telegram"])
+
+
+def _is_numeric_text(text: str) -> bool:
+    t = (text or "").strip()
+    is_numeric = t.isdigit()
+    next_ = "далее" in t.lower()
+    return is_numeric or next_
+
+
+def _inline_keyboard(
+    buttons: List[Button],
+    show_back: bool,
+    *,
+    page: int = 1,
+    per_page_rows: int | None = None,
+) -> Dict[str, Any]:
+    # Determine if all buttons are numeric
+    all_numeric = len(buttons) > 0 and all(_is_numeric_text(b.text) for b in buttons)
+
+    keyboard = _markup_pagination(buttons, page, all_numeric)
+
+    if show_back:
+        keyboard.append([{"text": "↩️ Назад", "callback_data": "back"}])
+    return {"inline_keyboard": keyboard}
+
+
+def _get_row_parameters(buttons: List[Button]) -> Tuple[int, int]:
+    from src.core.config import settings as app_settings
+
+    row_len = max(1, int(getattr(app_settings, "SCREEN_ROW_LEN", 3)))
+    max_rows = max(1, int(getattr(app_settings, "MAX_SCREEN_ROW_COUNT", 4)))
+    return row_len, max_rows
+
+
+def _row_parameters_calculation(
+    page: int, buttons: List[Button], row_len: int, max_rows: int
+) -> Tuple[int, int, int]:
+    rows_per_page = max_rows
+    total_rows = (len(buttons) + row_len - 1) // row_len
+    total_pages = (total_rows + rows_per_page - 1) // rows_per_page if total_rows else 1
+    page = max(1, min(page, total_pages))
+    start_row_index = (page - 1) * rows_per_page
+    end_row_index = min(start_row_index + rows_per_page, total_rows)
+    # Build rows for current page
+    start_index = start_row_index * row_len
+    end_index = min(end_row_index * row_len, len(buttons))
+    return total_pages, start_index, end_index
+
+
+def _pagination_controls(page: int, total_pages: int) -> List[Dict[str, Any]]:
+    # Wrap-around pagination: at edges, loop to the other side
+    prev_page = page - 1 if page > 1 else (total_pages if total_pages > 0 else 1)
+    next_page = page + 1 if page < total_pages else (1 if total_pages > 0 else 1)
+    return [
+        {"text": "◀", "callback_data": f"page:{prev_page}"},
+        {"text": f"{page}/{total_pages}", "callback_data": "noop"},
+        {"text": "▶", "callback_data": f"page:{next_page}"},
+    ]
+
+
+def _markup_pagination(
+    buttons: List[Button], page: int, all_numeric: bool
+) -> List[List[Dict[str, Any]]]:
+    row_len, max_rows = _get_row_parameters(buttons)
+
+    keyboard: List[List[Dict[str, Any]]] = []
+
+    if all_numeric:
+
+        def _numeric_sort_key(b: Button) -> tuple[int, int]:
+            txt = (getattr(b, "text", "") or "").strip()
+            if txt.isdigit():
+                return (0, int(txt))
+            # treat "далее" as numeric-like but after real numbers
+            if "далее" in txt.lower():
+                return (1, 10**9)
+            # fallback to order_index
+            return (2, int(getattr(b, "order_index", 0) or 0))
+
+        ordered = sorted(buttons, key=_numeric_sort_key)
+        total_pages, start_index, end_index = _row_parameters_calculation(
+            page, ordered, row_len, max_rows
+        )
+
+        page_slice = ordered[start_index:end_index]
+        for i in range(0, len(page_slice), row_len):
+            row = page_slice[i : i + row_len]
+            keyboard.append(
+                [{"text": b.text, "callback_data": f"btn:{b.id}"} for b in row]
+            )
+        # Pagination controls
+        if total_pages > 1:
+            nav_row: List[Dict[str, Any]] = _pagination_controls(page, total_pages)
+            keyboard.append(nav_row)
+    else:
+        # For non-numeric, one button per row -> row_len=1 in calculations
+        total_pages, start_index, end_index = _row_parameters_calculation(
+            page, buttons, 1, max_rows
+        )
+        page_slice = buttons[start_index:end_index]
+        for b in page_slice:
+            keyboard.append([{"text": b.text, "callback_data": f"btn:{b.id}"}])
+        if total_pages > 1:
+            nav_row: List[Dict[str, Any]] = _pagination_controls(page, total_pages)
+            keyboard.append(nav_row)
+
+    return keyboard
+
+
+
+
+
+def _build_category_nav_row(
+    current_id: int, ids: List[int]
+) -> List[Dict[str, Any]] | None:
+    """Return a single row with [prev] [i/N] [next]; arrows always shown with wrap-around."""
+    if not ids:
+        return None
+    try:
+        total = len(ids)
+        # Default to first if current not in list
+        idx = ids.index(current_id) if current_id in ids else 0
+        prev_id = ids[(idx - 1) % total]
+        next_id = ids[(idx + 1) % total]
+        row: List[Dict[str, Any]] = []
+        row.append({"text": "◀", "callback_data": f"catnav:{prev_id}"})
+        row.append({"text": f"{idx+1}/{total}", "callback_data": "noop"})
+        row.append({"text": "▶", "callback_data": f"catnav:{next_id}"})
+        return row
+    except Exception:
+        return None
+
+
+
+
+EMAIL_REQUEST_MESSAGE = "Я помогу вам найти ваши видеопоздравления. Отправьте почту, на которую оформлялось поздравление:"
+
+
+def _is_valid_email(email: str) -> bool:
+    """Проверка валидности email."""
+    pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+    return bool(re.match(pattern, email))
+
+
+async def _find_order_by_email(email: str) -> Dict[str, Any] | None:
+    """Найти заказ по email во внешней MySQL базе."""
+    try:
+        row = await mysql_client.fetch_one(
+            f"SELECT id, status, url_to_video FROM {settings.MYSQL_TABLE_NAME_PRODUCT_DATA} WHERE email=%s ORDER BY id DESC LIMIT 1",
+            (email,),
+        )
+        return row
+    except Exception:
+        logger.exception(f"Failed to find order by email: {email}")
+        return None
+
+
+async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
+    if "callback_query" in payload:
+        cq = payload["callback_query"]
+        chat_id: int = cq["message"]["chat"]["id"]
+        from_user = cq.get("from", {})
+        tg_user_id = from_user.get("id")
+        tg_username = from_user.get("username")
+        user, state = await StateService.get_or_create(
+            session, tg_user_id=tg_user_id, chat_id=chat_id, tg_username=tg_username
+        )
+        # Обработка callback_query здесь, если нужно
+        return
+
+    if "message" in payload:
+        msg = payload["message"]
+        chat_id: int = msg["chat"]["id"]
+        from_user = msg.get("from", {})
+        tg_user_id: int = from_user.get("id")
+        tg_username: str | None = from_user.get("username")
+        text: str = msg.get("text", "") or ""
+        user, state = await StateService.get_or_create(
+            session, tg_user_id=tg_user_id, chat_id=chat_id, tg_username=tg_username
+        )
+
+        # Обработка /start команды
+        if text.startswith("/start"):
+            parts = text.split(maxsplit=1)
+            start_param: str | None = parts[1] if len(parts) > 1 else None
+            
+            # Случай 1: /start с параметром (видео URL)
+            if start_param and start_param.startswith("http"):
+                video_url = start_param
+                # Извлекаем external_order_id из URL, если возможно
+                # Формат: https://vmultvideos.s3.yandexcloud.net/999.mp4 -> 999
+                ext_id = None
+                try:
+                    # Пытаемся извлечь ID из имени файла
+                    match = re.search(r'/(\d+)\.mp4', video_url)
+                    if match:
+                        ext_id = int(match.group(1))
+                except Exception:
+                    pass
+                
+                # Отправляем видео
+                try:
+                    await tg_client.send_video(
+                        chat_id,
+                        video_url,
+                        caption=f"Ваше видео по заказу №{ext_id} готово!" if ext_id else "Ваше видео готово!",
+                    )
+                except Exception:
+                    logger.exception(f"Failed to send video from start param: {video_url}")
+                
+                # Отправляем запрос email
+                await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                await StateService.set_waiting_answer_key(session, state, "email")
+                return
+            
+            # Случай 2: /start без параметров
+            await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+            await StateService.set_waiting_answer_key(session, state, "email")
+            await StateService.set_search_email(session, state, None)
+            return
+
+        # Обработка ввода email
+        if state.waiting_answer_key == "email":
+            email = text.strip()
+            
+            # Проверка валидности email
+            if not _is_valid_email(email):
+                await tg_client.send_message(
+                    chat_id,
+                    "Пожалуйста, введите корректный email адрес. Пример: example@mail.ru",
+                )
+                return
+            
+            # Сохраняем email в состояние
+            await StateService.set_search_email(session, state, email)
+            
+            # Ищем заказ по email
+            order_row = await _find_order_by_email(email)
+            
+            if not order_row:
+                await tg_client.send_message(
+                    chat_id,
+                    f"Заказ с email {email} не найден. Пожалуйста, проверьте правильность email и попробуйте еще раз.",
+                )
+                await StateService.set_waiting_answer_key(session, state, "email")
+                return
+            
+            status_val = order_row.get("status")
+            try:
+                status_int = int(status_val) if status_val is not None else None
+            except Exception:
+                status_int = None
+            
+            ext_id = order_row.get("id")
+            video_url = order_row.get("url_to_video")
+            
+            # Случай 3: Статус = "1" (в очереди)
+            if status_int == 1:
+                await tg_client.send_message(
+                    chat_id,
+                    f"Заказ №{ext_id} находится в очереди на обработку. Мы отправим вам видео, как только оно будет готово.",
+                )
+                # Добавляем задачу в шедулер для проверки этого заказа
+                scheduler.add_job(
+                    task_check_single_order,
+                    "interval",
+                    minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
+                    args=[ext_id, chat_id],
+                    id=f"check_order_{ext_id}_{chat_id}",
+                    replace_existing=True,
+                )
+                await StateService.set_waiting_answer_key(session, state, None)
+                return
+            
+            # Случай 4: Статус = "7" (готово)
+            if status_int == 7 and video_url:
+                await tg_client.send_video(
+                    chat_id,
+                    video_url,
+                    caption=f"Ваше видео по заказу №{ext_id} готово!",
+                )
+                await StateService.set_waiting_answer_key(session, state, None)
+                return
+            
+            # Другие статусы
+            await tg_client.send_message(
+                chat_id,
+                f"Заказ №{ext_id} найден, но его статус: {status_val}. Обратитесь в поддержку для уточнения.",
+            )
+            await StateService.set_waiting_answer_key(session, state, None)
+            return
+
+        # Здесь можно добавить обработку других команд и сообщений
+        return
+
+
+
+@router.post("/webhook")
+async def telegram_webhook(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    x_tg_secret_custom: str | None = Header(default=None, alias="X-TG-SECRET"),
+    x_tg_secret_official: str | None = Header(
+        default=None, alias="X-Telegram-Bot-Api-Secret-Token"
+    ),
+):
+    configured_secret = getattr(request.app.state, "TG_WEBHOOK_SECRET", None)
+    provided_secret = x_tg_secret_custom or x_tg_secret_official
+    if configured_secret and provided_secret != configured_secret:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid secret"
+        )
+    payload: Dict[str, Any] = await request.json()
+    await handle_update(session, payload)
+    return {"ok": True}
+
+
+async def start_polling(app) -> None:
+    if not settings.TELEGRAM_POLLING_ENABLED:
+        return
+    timeout = settings.TELEGRAM_LONG_POLL_TIMEOUT
+    from src.core.database import AsyncSessionLocal
+
+    while True:
+        try:
+            updates = await tg_client.get_updates(timeout=timeout)
+            if not updates:
+                continue
+            async with AsyncSessionLocal() as session:
+                for upd in updates:
+                    await handle_update(session, upd)
+        except Exception:
+            # swallow errors to continue polling
+            continue
