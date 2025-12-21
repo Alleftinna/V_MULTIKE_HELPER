@@ -158,27 +158,26 @@ ORDER_ERROR_MESSAGE = f"Что то пошло не так. Свяжитесь �
 SEARCHING_MESSAGE = "Уже ищу ваши видео, ожидайте."
 
 
-def _add_email_request_to_message(text: str) -> str:
-    """Добавить запрос email в конец сообщения, если его там еще нет."""
-    if EMAIL_REQUEST_MESSAGE in text:
-        return text
-    return f"{text}\n\n{EMAIL_REQUEST_MESSAGE}"
-
-
 async def _send_message_with_email_request(
     chat_id: int,
     text: str,
     reply_markup: Dict[str, Any] | None = None,
     parse_mode: str = "HTML",
 ) -> Dict[str, Any]:
-    """Отправить сообщение с добавлением запроса email в конец (если его там нет)."""
-    final_text = _add_email_request_to_message(text)
-    return await tg_client.send_message(
+    """Отправить сообщение и отдельно отправить запрос email (если его нет в тексте)."""
+    # Отправляем основное сообщение
+    result = await tg_client.send_message(
         chat_id,
-        final_text,
+        text,
         reply_markup=reply_markup,
         parse_mode=parse_mode,
     )
+    
+    # Отправляем запрос email отдельным сообщением, если его нет в тексте
+    if EMAIL_REQUEST_MESSAGE not in text:
+        await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+    
+    return result
 
 
 def _is_valid_email(email: str) -> bool:

@@ -195,10 +195,6 @@ class TelegramClient:
         # Добавляем инструкцию к подписи видео
         full_caption = f"{caption}\n\n{VIDEO_FORMAT_HELP_MESSAGE}"
         
-        # Добавляем запрос email в конец, если его там еще нет
-        if EMAIL_REQUEST_MESSAGE not in full_caption:
-            full_caption = f"{full_caption}\n\n{EMAIL_REQUEST_MESSAGE}"
-        
         try:
             # Отправляем как видео с инструкцией в подписи
             await self.send_video(
@@ -207,6 +203,10 @@ class TelegramClient:
                 caption=full_caption,
             )
             logger.info(f"Video sent successfully to chat {chat_id} for order {order_id}")
+            
+            # Отправляем запрос email отдельным сообщением
+            from src.routers.telegram import EMAIL_REQUEST_MESSAGE
+            await self.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
         except Exception:
             logger.exception(f"Failed to send video to chat {chat_id} for order {order_id}")
 
