@@ -1,9 +1,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 
 from src.routers.system import set_app_instance, system_router
-from src.routers.admin import router as admin_router
 from src.routers import api_router
 from src.core.config import settings
 from src.core.database import close_db, init_db
