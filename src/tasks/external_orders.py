@@ -363,7 +363,7 @@ async def task_check_orders_readiness() -> None:
                     await tg_client.send_video_with_document(
                         st.chat_id,
                         video_url,
-                        caption=f"Ваше видео по заказу №{ext_id} готово!",
+                        caption=f"Ваше видео №{ext_id} готово!",
                         order_id=ext_id,
                     )
                     # After delivering video, show first screen again
@@ -475,7 +475,7 @@ async def task_check_single_order(external_order_id: int, chat_id: int) -> None:
                 await tg_client.send_video_with_document(
                     chat_id,
                     video_url,
-                    caption=f"Ваше видео по заказу №{external_order_id} готово!",
+                    caption=f"Ваше видео №{external_order_id} готово!",
                     order_id=external_order_id,
                 )
                 logger.info(

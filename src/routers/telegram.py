@@ -157,6 +157,29 @@ ORDER_ERROR_MESSAGE = f"Что то пошло не так. Свяжитесь �
 SEARCHING_MESSAGE = "Уже ищу ваши видео, ожидайте."
 
 
+def _add_email_request_to_message(text: str) -> str:
+    """Добавить запрос email в конец сообщения, если его там еще нет."""
+    if EMAIL_REQUEST_MESSAGE in text:
+        return text
+    return f"{text}\n\n{EMAIL_REQUEST_MESSAGE}"
+
+
+async def _send_message_with_email_request(
+    chat_id: int,
+    text: str,
+    reply_markup: Dict[str, Any] | None = None,
+    parse_mode: str = "HTML",
+) -> Dict[str, Any]:
+    """Отправить сообщение с добавлением запроса email в конец (если его там нет)."""
+    final_text = _add_email_request_to_message(text)
+    return await tg_client.send_message(
+        chat_id,
+        final_text,
+        reply_markup=reply_markup,
+        parse_mode=parse_mode,
+    )
+
+
 def _is_valid_email(email: str) -> bool:
     """Проверка валидности email."""
     pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
@@ -219,7 +242,7 @@ async def _process_order_result(
         True если нужно продолжить обработку (отправить запрос email), False если обработка завершена
     """
     if not order_row:
-        await tg_client.send_message(chat_id, ORDER_NOT_FOUND_MESSAGE)
+        await _send_message_with_email_request(chat_id, ORDER_NOT_FOUND_MESSAGE)
         await StateService.set_waiting_answer_key(session, state, None)
         return False
     
@@ -240,7 +263,7 @@ async def _process_order_result(
             await tg_client.send_video_with_document(
                 chat_id,
                 video_url,
-                caption=f"Ваше видео по заказу №{ext_id} готово!",
+                caption=f"Ваше видео №{ext_id} готово!",
                 order_id=ext_id,
             )
         await StateService.set_waiting_answer_key(session, state, None)
@@ -248,7 +271,7 @@ async def _process_order_result(
     
     # Статус = "111" - заказ поступил, но не готов, ставим задачу на проверку
     if status_int == 111 or status_str == "111":
-        await tg_client.send_message(
+        await _send_message_with_email_request(
             chat_id,
             f"Заказ №{ext_id} найден, но видео еще не готово. Мы отправим вам видео, как только оно будет готово.",
         )
@@ -267,12 +290,12 @@ async def _process_order_result(
     
     # Статус = "8" - ошибка
     if status_int == 8 or status_str == "8":
-        await tg_client.send_message(chat_id, ORDER_ERROR_MESSAGE)
+        await _send_message_with_email_request(chat_id, ORDER_ERROR_MESSAGE)
         await StateService.set_waiting_answer_key(session, state, None)
         return False
     
     # Другие статусы - сообщаем о неизвестном статусе
-    await tg_client.send_message(
+    await _send_message_with_email_request(
         chat_id,
         f"Заказ №{ext_id} найден, но его статус: {status_val}. {ORDER_ERROR_MESSAGE}",
     )
@@ -374,7 +397,7 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 
                 # Проверка валидности email
                 if not _is_valid_email(email):
-                    await tg_client.send_message(
+                    await _send_message_with_email_request(
                         chat_id,
                         "Пожалуйста, введите корректный email адрес. Пример: example@mail.ru",
                     )
@@ -406,7 +429,7 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 )
                 # Ограничиваем длину сообщения до 4000 символов
                 message = _truncate_message_with_ellipsis(message, max_length=4000)
-                await tg_client.send_message(chat_id, message)
+                await _send_message_with_email_request(chat_id, message)
                 await StateService.set_waiting_answer_key(session, state, "order_id")
                 # Сохраняем список заказов в состоянии через draft_answers_json
                 order_ids = [str(order['id']) for order in orders]
@@ -423,7 +446,7 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                     found_ids = [int(id_str) for id_str in found_ids_str.split(",") if id_str.strip()]
                     
                     if order_id not in found_ids:
-                        await tg_client.send_message(
+                        await _send_message_with_email_request(
                             chat_id,
                             f"Заказ №{order_id} не найден среди ваших заказов. Пожалуйста, введите правильный номер заказа или напишите на почту {SUPPORT_EMAIL}",
                         )
@@ -440,21 +463,21 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 except ValueError:
                     # Пользователь ввел не число - возможно, это запрос в поддержку
                     if "поддержк" in text.lower() or "support" in text.lower() or "help" in text.lower():
-                        await tg_client.send_message(
+                        await _send_message_with_email_request(
                             chat_id,
                             f"Обратитесь в техподдержку по email {SUPPORT_EMAIL}",
                         )
                         await StateService.set_waiting_answer_key(session, state, None)
                         await StateService.clear_draft_answers(session, state)
                         return
-                    await tg_client.send_message(
+                    await _send_message_with_email_request(
                         chat_id,
                         f"Пожалуйста, введите номер заказа (число) или напишите на почту {SUPPORT_EMAIL}",
                     )
                     return
                 except Exception:
                     logger.exception(f"Error processing order_id input: {text}")
-                    await tg_client.send_message(
+                    await _send_message_with_email_request(
                         chat_id,
                         f"Произошла ошибка. Пожалуйста, попробуйте еще раз или напишите на почту {SUPPORT_EMAIL}",
                     )
@@ -493,7 +516,7 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                     )
                     # Ограничиваем длину сообщения до 4000 символов
                     message = _truncate_message_with_ellipsis(message, max_length=4000)
-                    await tg_client.send_message(chat_id, message)
+                    await _send_message_with_email_request(chat_id, message)
                     await StateService.set_waiting_answer_key(session, state, "order_id")
                     # Сохраняем список заказов в состоянии через draft_answers_json
                     order_ids = [str(order['id']) for order in orders]
