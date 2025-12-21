@@ -162,6 +162,36 @@ def _is_valid_email(email: str) -> bool:
     return bool(re.match(pattern, email))
 
 
+def _extract_email_from_text(text: str) -> str | None:
+    """Извлечь email из текста сообщения."""
+    # Паттерн для поиска email в тексте
+    email_pattern = r'\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b'
+    matches = re.findall(email_pattern, text)
+    if matches:
+        # Возвращаем первый найденный email
+        email = matches[0]
+        if _is_valid_email(email):
+            return email
+    return None
+
+
+def _truncate_message_with_ellipsis(message: str, max_length: int = 4000) -> str:
+    """Обрезать сообщение до max_length символов, вставляя троеточие в середину."""
+    if len(message) <= max_length:
+        return message
+    
+    # Вычисляем, сколько символов нужно оставить с каждой стороны
+    # Минус длина троеточия "..." (3 символа)
+    available_length = max_length - 3
+    left_length = available_length // 2
+    right_length = available_length - left_length
+    
+    left_part = message[:left_length]
+    right_part = message[-right_length:]
+    
+    return f"{left_part}...{right_part}"
+
+
 async def _find_order_by_id(order_id: int) -> Dict[str, Any] | None:
     """Найти заказ по ID во внешней MySQL базе."""
     try:
@@ -367,6 +397,8 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                     f"Пожалуйста, введите номер (ID) нужного заказа.\n"
                     f"Если вы не знаете номер заказа, напишите на почту {SUPPORT_EMAIL}"
                 )
+                # Ограничиваем длину сообщения до 4000 символов
+                message = _truncate_message_with_ellipsis(message, max_length=4000)
                 await tg_client.send_message(chat_id, message)
                 await StateService.set_waiting_answer_key(session, state, "order_id")
                 # Сохраняем список заказов в состоянии через draft_answers_json
@@ -416,6 +448,48 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                         chat_id,
                         f"Произошла ошибка. Пожалуйста, попробуйте еще раз или напишите на почту {SUPPORT_EMAIL}",
                     )
+                    return
+
+            # Обработка любого сообщения - парсинг email (если нет состояния ожидания ответа)
+            if not state.waiting_answer_key:
+                # Пытаемся извлечь email из текста
+                extracted_email = _extract_email_from_text(text)
+                
+                if extracted_email:
+                    logger.info(f"Extracted email from message: {extracted_email}")
+                    # Ищем все заказы по email
+                    orders = await _find_orders_by_email(extracted_email)
+                    
+                    if not orders:
+                        # Заказы не найдены
+                        await _process_order_result(session, state, chat_id, None)
+                        return
+                    
+                    if len(orders) == 1:
+                        # Один заказ - обрабатываем сразу
+                        await _process_order_result(session, state, chat_id, orders[0])
+                        return
+                    
+                    # Несколько заказов - просим ввести ID
+                    orders_list = "\n".join([f"• Заказ №{order['id']}" for order in orders])
+                    message = (
+                        f"По вашему email найдено несколько заказов:\n\n"
+                        f"{orders_list}\n\n"
+                        f"Пожалуйста, введите номер (ID) нужного заказа.\n"
+                        f"Если вы не знаете номер заказа, напишите на почту {SUPPORT_EMAIL}"
+                    )
+                    # Ограничиваем длину сообщения до 4000 символов
+                    message = _truncate_message_with_ellipsis(message, max_length=4000)
+                    await tg_client.send_message(chat_id, message)
+                    await StateService.set_waiting_answer_key(session, state, "order_id")
+                    # Сохраняем список заказов в состоянии через draft_answers_json
+                    order_ids = [str(order['id']) for order in orders]
+                    await StateService.set_draft_answer(session, state, "found_order_ids", ",".join(order_ids))
+                    return
+                else:
+                    # Email не найден - отправляем стартовое сообщение
+                    await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                    await StateService.set_waiting_answer_key(session, state, "email")
                     return
 
             # Здесь можно добавить обработку других команд и сообщений
