@@ -173,11 +173,3 @@ class StateService:
         state.current_question_index = idx
         await session.flush()
         await session.commit()
-
-    @staticmethod
-    async def set_search_email(
-        session: AsyncSession, state: UserState, email: str | None
-    ) -> None:
-        state.search_email = email
-        await session.flush()
-        await session.commit()

@@ -237,7 +237,6 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 logger.info(f"Sending email request message to chat {chat_id}")
                 await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
                 await StateService.set_waiting_answer_key(session, state, "email")
-                await StateService.set_search_email(session, state, None)
                 logger.info(f"Email request sent successfully to chat {chat_id}")
                 return
 
@@ -252,9 +251,6 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                         "Пожалуйста, введите корректный email адрес. Пример: example@mail.ru",
                     )
                     return
-                
-                # Сохраняем email в состояние
-                await StateService.set_search_email(session, state, email)
                 
                 # Ищем заказ по email
                 order_row = await _find_order_by_email(email)

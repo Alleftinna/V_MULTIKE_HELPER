@@ -39,9 +39,6 @@ class UserState(BaseModel):
     # Последнее сообщение бота, которое мы редактируем для "бесшовных" переходов
     last_message_id: Mapped[int | None] = mapped_column(Integer)
 
-    # Email, который пользователь ввел для поиска заказа
-    search_email: Mapped[str | None] = mapped_column(String(255))
-
     user = relationship("User")
     current_screen = relationship("Screen", foreign_keys=[current_screen_id])
     selected_product = relationship("Product", foreign_keys=[selected_product_id])
