@@ -399,7 +399,7 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 if not _is_valid_email(email):
                     await _send_message_with_email_request(
                         chat_id,
-                        "Пожалуйста, введите корректный email адрес. Пример: example@mail.ru",
+                        f"Указанный вами email не найден. Проверьте и введите верный. Если вы указали его здесь верно, то вероятно допустили ошибку при оформлении заказа. Свяжитесь с тех поддержкой по email {SUPPORT_EMAIL}",
                     )
                     return
                 
