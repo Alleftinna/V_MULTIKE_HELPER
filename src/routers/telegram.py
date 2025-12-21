@@ -152,7 +152,8 @@ def _build_category_nav_row(
 
 EMAIL_REQUEST_MESSAGE = "Я помогу вам найти ваши видеопоздравления. Отправьте почту, на которую оформлялось поздравление:"
 SUPPORT_EMAIL = "info@ostrov-pozdravleniy.ru"
-ORDER_NOT_FOUND_MESSAGE = f"Заказ не найден. Свяжитесь с тех поддержкой по email {SUPPORT_EMAIL}"
+ORDER_NOT_FOUND_BY_EMAIL_MESSAGE = f"Указанный вами email не найден. Проверьте и введите верный. Если вы указали его здесь верно, то вероятно допустили ошибку при оформлении заказа. Свяжитесь с тех поддержкой по email {SUPPORT_EMAIL}"
+ORDER_NOT_FOUND_BY_ID_MESSAGE = f"Заказ не найден. Свяжитесь с тех поддержкой по email {SUPPORT_EMAIL}"
 ORDER_ERROR_MESSAGE = f"Что то пошло не так. Свяжитесь с тех поддержкой по email {SUPPORT_EMAIL}"
 SEARCHING_MESSAGE = "Уже ищу ваши видео, ожидайте."
 
@@ -235,14 +236,20 @@ async def _process_order_result(
     chat_id: int,
     order_row: Dict[str, Any] | None,
     order_id: int | None = None,
+    search_by_id: bool = False,
 ) -> bool:
     """Обработать результат поиска заказа.
+    
+    Args:
+        search_by_id: True если поиск был по ID, False если по email
     
     Returns:
         True если нужно продолжить обработку (отправить запрос email), False если обработка завершена
     """
     if not order_row:
-        await _send_message_with_email_request(chat_id, ORDER_NOT_FOUND_MESSAGE)
+        # Используем разное сообщение в зависимости от типа поиска
+        not_found_message = ORDER_NOT_FOUND_BY_ID_MESSAGE if search_by_id else ORDER_NOT_FOUND_BY_EMAIL_MESSAGE
+        await _send_message_with_email_request(chat_id, not_found_message)
         await StateService.set_waiting_answer_key(session, state, None)
         return False
     
@@ -361,9 +368,9 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                         # Ищем заказ в MySQL базе
                         order_row = await _find_order_by_id(order_id)
                         
-                        # Обрабатываем результат поиска заказа
+                        # Обрабатываем результат поиска заказа (поиск по ID)
                         should_continue = await _process_order_result(
-                            session, state, chat_id, order_row, order_id
+                            session, state, chat_id, order_row, order_id, search_by_id=True
                         )
                         
                         # Если обработка завершена (заказ обработан), не запрашиваем email
@@ -410,13 +417,13 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 orders = await _find_orders_by_email(email)
                 
                 if not orders:
-                    # Заказы не найдены
-                    await _process_order_result(session, state, chat_id, None)
+                    # Заказы не найдены (поиск по email)
+                    await _process_order_result(session, state, chat_id, None, search_by_id=False)
                     return
                 
                 if len(orders) == 1:
-                    # Один заказ - обрабатываем сразу
-                    await _process_order_result(session, state, chat_id, orders[0])
+                    # Один заказ - обрабатываем сразу (поиск по email)
+                    await _process_order_result(session, state, chat_id, orders[0], search_by_id=False)
                     return
                 
                 # Несколько заказов - просим ввести ID
@@ -458,7 +465,7 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                     # Ищем заказ по ID
                     order_row = await _find_order_by_id(order_id)
                     await StateService.clear_draft_answers(session, state)
-                    await _process_order_result(session, state, chat_id, order_row, order_id)
+                    await _process_order_result(session, state, chat_id, order_row, order_id, search_by_id=True)
                     return
                 except ValueError:
                     # Пользователь ввел не число - возможно, это запрос в поддержку
@@ -497,13 +504,13 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                     orders = await _find_orders_by_email(extracted_email)
                     
                     if not orders:
-                        # Заказы не найдены
-                        await _process_order_result(session, state, chat_id, None)
+                        # Заказы не найдены (поиск по email)
+                        await _process_order_result(session, state, chat_id, None, search_by_id=False)
                         return
                     
                     if len(orders) == 1:
-                        # Один заказ - обрабатываем сразу
-                        await _process_order_result(session, state, chat_id, orders[0])
+                        # Один заказ - обрабатываем сразу (поиск по email)
+                        await _process_order_result(session, state, chat_id, orders[0], search_by_id=False)
                         return
                     
                     # Несколько заказов - просим ввести ID
