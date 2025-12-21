@@ -10,7 +10,6 @@ from src.core.error_handlers import app_error_handler, http_error_handler
 from src.errors.exceptions import AppError
 from src.routers.telegram import router as telegram_router, start_polling
 from src.routers.webapp import router as webapp_router
-from src.routers.api_uploads import router as uploads_router
 from src.core.main_scheduler import set_jobs, stop_scheduler
 
 
