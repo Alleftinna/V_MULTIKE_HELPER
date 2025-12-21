@@ -22,7 +22,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # entrypoint removed due to YAML quoting issues
-
+    networks:
+      - shared_network
   # db:
   #   image: postgres:15.2-alpine
   #   container_name: ${APP_NAME}_db
