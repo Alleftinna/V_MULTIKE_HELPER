@@ -57,10 +57,8 @@ app = FastAPI(
 
 app.include_router(system_router)
 app.include_router(api_router, prefix="/api")
-app.include_router(admin_router)
 app.include_router(telegram_router)
 app.include_router(webapp_router)
-app.include_router(uploads_router)
 
 app.add_exception_handler(AppError, app_error_handler)
 from fastapi.exceptions import HTTPException
@@ -70,8 +68,3 @@ app.add_exception_handler(HTTPException, http_error_handler)
 set_app_instance(app)
 app.state.TG_WEBHOOK_SECRET = settings.TELEGRAM_WEBHOOK_SECRET
 
-# Serve static policy/offer files
-try:
-    app.mount("/static", StaticFiles(directory="static_files"), name="static")
-except Exception:
-    pass
