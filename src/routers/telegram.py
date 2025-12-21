@@ -230,8 +230,18 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                         if not order_row:
                             await tg_client.send_message(
                                 chat_id,
-                                f"Заказ №{order_id} не найден.",
+                                f"Заказ №{order_id} не найден. Мы отправим вам видео, как только оно будет готово.",
                             )
+                            # Добавляем задачу в шедулер для проверки этого заказа
+                            scheduler.add_job(
+                                task_check_single_order,
+                                "interval",
+                                minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
+                                args=[order_id, chat_id],
+                                id=f"check_order_{order_id}_{chat_id}",
+                                replace_existing=True,
+                            )
+                            logger.info(f"Added scheduled job to check order {order_id} for chat {chat_id}")
                             # Отправляем запрос email
                             await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
                             await StateService.set_waiting_answer_key(session, state, "email")
@@ -258,8 +268,18 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                         else:
                             await tg_client.send_message(
                                 chat_id,
-                                f"Заказ №{ext_id} найден, но видео еще не готово.",
+                                f"Заказ №{ext_id} найден, но видео еще не готово. Мы отправим вам видео, как только оно будет готово.",
                             )
+                            # Добавляем задачу в шедулер для проверки этого заказа
+                            scheduler.add_job(
+                                task_check_single_order,
+                                "interval",
+                                minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
+                                args=[ext_id, chat_id],
+                                id=f"check_order_{ext_id}_{chat_id}",
+                                replace_existing=True,
+                            )
+                            logger.info(f"Added scheduled job to check order {ext_id} for chat {chat_id}")
                         
                         # Отправляем запрос email
                         await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
