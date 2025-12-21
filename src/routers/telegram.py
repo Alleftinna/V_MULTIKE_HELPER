@@ -186,129 +186,136 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
         return
 
     if "message" in payload:
-        msg = payload["message"]
-        chat_id: int = msg["chat"]["id"]
-        from_user = msg.get("from", {})
-        tg_user_id: int = from_user.get("id")
-        tg_username: str | None = from_user.get("username")
-        text: str = msg.get("text", "") or ""
-        user, state = await StateService.get_or_create(
-            session, tg_user_id=tg_user_id, chat_id=chat_id, tg_username=tg_username
-        )
+        try:
+            msg = payload["message"]
+            chat_id: int = msg["chat"]["id"]
+            from_user = msg.get("from", {})
+            tg_user_id: int = from_user.get("id")
+            tg_username: str | None = from_user.get("username")
+            text: str = msg.get("text", "") or ""
+            logger.info(f"Received message from {tg_user_id} (chat {chat_id}): {text[:100]}")
+            user, state = await StateService.get_or_create(
+                session, tg_user_id=tg_user_id, chat_id=chat_id, tg_username=tg_username
+            )
 
-        # Обработка /start команды
-        if text.startswith("/start"):
-            parts = text.split(maxsplit=1)
-            start_param: str | None = parts[1] if len(parts) > 1 else None
-            
-            # Случай 1: /start с параметром (видео URL)
-            if start_param and start_param.startswith("http"):
-                video_url = start_param
-                # Извлекаем external_order_id из URL, если возможно
-                # Формат: https://vmultvideos.s3.yandexcloud.net/999.mp4 -> 999
-                ext_id = None
-                try:
-                    # Пытаемся извлечь ID из имени файла
-                    match = re.search(r'/(\d+)\.mp4', video_url)
-                    if match:
-                        ext_id = int(match.group(1))
-                except Exception:
-                    pass
+            # Обработка /start команды
+            if text.startswith("/start"):
+                logger.info(f"Processing /start command from user {tg_user_id}")
+                parts = text.split(maxsplit=1)
+                start_param: str | None = parts[1] if len(parts) > 1 else None
                 
-                # Отправляем видео
+                # Случай 1: /start с параметром (видео URL)
+                if start_param and start_param.startswith("http"):
+                    video_url = start_param
+                    # Извлекаем external_order_id из URL, если возможно
+                    # Формат: https://vmultvideos.s3.yandexcloud.net/999.mp4 -> 999
+                    ext_id = None
+                    try:
+                        # Пытаемся извлечь ID из имени файла
+                        match = re.search(r'/(\d+)\.mp4', video_url)
+                        if match:
+                            ext_id = int(match.group(1))
+                    except Exception:
+                        pass
+                    
+                    # Отправляем видео
+                    try:
+                        await tg_client.send_video(
+                            chat_id,
+                            video_url,
+                            caption=f"Ваше видео по заказу №{ext_id} готово!" if ext_id else "Ваше видео готово!",
+                        )
+                    except Exception:
+                        logger.exception(f"Failed to send video from start param: {video_url}")
+                    
+                    # Отправляем запрос email
+                    await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                    await StateService.set_waiting_answer_key(session, state, "email")
+                    return
+                
+                # Случай 2: /start без параметров
+                logger.info(f"Sending email request message to chat {chat_id}")
+                await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                await StateService.set_waiting_answer_key(session, state, "email")
+                await StateService.set_search_email(session, state, None)
+                logger.info(f"Email request sent successfully to chat {chat_id}")
+                return
+
+            # Обработка ввода email
+            if state.waiting_answer_key == "email":
+                email = text.strip()
+                
+                # Проверка валидности email
+                if not _is_valid_email(email):
+                    await tg_client.send_message(
+                        chat_id,
+                        "Пожалуйста, введите корректный email адрес. Пример: example@mail.ru",
+                    )
+                    return
+                
+                # Сохраняем email в состояние
+                await StateService.set_search_email(session, state, email)
+                
+                # Ищем заказ по email
+                order_row = await _find_order_by_email(email)
+                
+                if not order_row:
+                    await tg_client.send_message(
+                        chat_id,
+                        f"Заказ с email {email} не найден. Пожалуйста, проверьте правильность email и попробуйте еще раз.",
+                    )
+                    await StateService.set_waiting_answer_key(session, state, "email")
+                    return
+                
+                status_val = order_row.get("status")
                 try:
+                    status_int = int(status_val) if status_val is not None else None
+                except Exception:
+                    status_int = None
+                
+                ext_id = order_row.get("id")
+                video_url = order_row.get("url_to_video")
+                
+                # Случай 3: Статус = "1" (в очереди)
+                if status_int == 1:
+                    await tg_client.send_message(
+                        chat_id,
+                        f"Заказ №{ext_id} находится в очереди на обработку. Мы отправим вам видео, как только оно будет готово.",
+                    )
+                    # Добавляем задачу в шедулер для проверки этого заказа
+                    scheduler.add_job(
+                        task_check_single_order,
+                        "interval",
+                        minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
+                        args=[ext_id, chat_id],
+                        id=f"check_order_{ext_id}_{chat_id}",
+                        replace_existing=True,
+                    )
+                    await StateService.set_waiting_answer_key(session, state, None)
+                    return
+                
+                # Случай 4: Статус = "7" (готово)
+                if status_int == 7 and video_url:
                     await tg_client.send_video(
                         chat_id,
                         video_url,
-                        caption=f"Ваше видео по заказу №{ext_id} готово!" if ext_id else "Ваше видео готово!",
+                        caption=f"Ваше видео по заказу №{ext_id} готово!",
                     )
-                except Exception:
-                    logger.exception(f"Failed to send video from start param: {video_url}")
+                    await StateService.set_waiting_answer_key(session, state, None)
+                    return
                 
-                # Отправляем запрос email
-                await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
-                await StateService.set_waiting_answer_key(session, state, "email")
-                return
-            
-            # Случай 2: /start без параметров
-            await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
-            await StateService.set_waiting_answer_key(session, state, "email")
-            await StateService.set_search_email(session, state, None)
-            return
-
-        # Обработка ввода email
-        if state.waiting_answer_key == "email":
-            email = text.strip()
-            
-            # Проверка валидности email
-            if not _is_valid_email(email):
+                # Другие статусы
                 await tg_client.send_message(
                     chat_id,
-                    "Пожалуйста, введите корректный email адрес. Пример: example@mail.ru",
-                )
-                return
-            
-            # Сохраняем email в состояние
-            await StateService.set_search_email(session, state, email)
-            
-            # Ищем заказ по email
-            order_row = await _find_order_by_email(email)
-            
-            if not order_row:
-                await tg_client.send_message(
-                    chat_id,
-                    f"Заказ с email {email} не найден. Пожалуйста, проверьте правильность email и попробуйте еще раз.",
-                )
-                await StateService.set_waiting_answer_key(session, state, "email")
-                return
-            
-            status_val = order_row.get("status")
-            try:
-                status_int = int(status_val) if status_val is not None else None
-            except Exception:
-                status_int = None
-            
-            ext_id = order_row.get("id")
-            video_url = order_row.get("url_to_video")
-            
-            # Случай 3: Статус = "1" (в очереди)
-            if status_int == 1:
-                await tg_client.send_message(
-                    chat_id,
-                    f"Заказ №{ext_id} находится в очереди на обработку. Мы отправим вам видео, как только оно будет готово.",
-                )
-                # Добавляем задачу в шедулер для проверки этого заказа
-                scheduler.add_job(
-                    task_check_single_order,
-                    "interval",
-                    minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
-                    args=[ext_id, chat_id],
-                    id=f"check_order_{ext_id}_{chat_id}",
-                    replace_existing=True,
+                    f"Заказ №{ext_id} найден, но его статус: {status_val}. Обратитесь в поддержку для уточнения.",
                 )
                 await StateService.set_waiting_answer_key(session, state, None)
                 return
-            
-            # Случай 4: Статус = "7" (готово)
-            if status_int == 7 and video_url:
-                await tg_client.send_video(
-                    chat_id,
-                    video_url,
-                    caption=f"Ваше видео по заказу №{ext_id} готово!",
-                )
-                await StateService.set_waiting_answer_key(session, state, None)
-                return
-            
-            # Другие статусы
-            await tg_client.send_message(
-                chat_id,
-                f"Заказ №{ext_id} найден, но его статус: {status_val}. Обратитесь в поддержку для уточнения.",
-            )
-            await StateService.set_waiting_answer_key(session, state, None)
-            return
 
-        # Здесь можно добавить обработку других команд и сообщений
-        return
+            # Здесь можно добавить обработку других команд и сообщений
+        except Exception as e:
+            logger.exception(f"Error processing message: {e}")
+            return
 
 
 
