@@ -177,6 +177,43 @@ class TelegramClient:
         r.raise_for_status()
         return r.json()
 
+    async def send_video_with_document(
+        self,
+        chat_id: int,
+        video_url: str,
+        caption: str,
+        order_id: int | None = None,
+    ) -> None:
+        """Отправить видео как видео и дублировать как документ с инструкцией."""
+        VIDEO_FORMAT_HELP_MESSAGE = (
+            "Если у вас не открывается видео или неправильный формат, "
+            "попробуйте сохранить на устройство файл и открыть через проигрыватель медиа телефона"
+        )
+        
+        try:
+            # Отправляем как видео
+            await self.send_video(
+                chat_id,
+                video_url,
+                caption=caption,
+            )
+            logger.info(f"Video sent successfully to chat {chat_id} for order {order_id}")
+        except Exception:
+            logger.exception(f"Failed to send video to chat {chat_id} for order {order_id}")
+        
+        try:
+            # Дублируем как документ с инструкцией
+            document_caption = f"{caption}\n\n{VIDEO_FORMAT_HELP_MESSAGE}"
+            await self.send_document(
+                chat_id=chat_id,
+                file_url=video_url,
+                filename=f"video_order_{order_id}.mp4" if order_id else "video.mp4",
+                caption=document_caption,
+            )
+            logger.info(f"Document sent successfully to chat {chat_id} for order {order_id}")
+        except Exception:
+            logger.exception(f"Failed to send document to chat {chat_id} for order {order_id}")
+
     async def send_video(
         self,
         chat_id: int,

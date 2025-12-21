@@ -206,19 +206,12 @@ async def _process_order_result(
     # Статус = "7" - готово, отдаем видео
     if status_int == 7 or status_str == "7":
         if video_url:
-            try:
-                await tg_client.send_video(
-                    chat_id,
-                    video_url,
-                    caption=f"Ваше видео по заказу №{ext_id} готово!",
-                )
-                logger.info(f"Video sent successfully for order {ext_id}")
-            except Exception:
-                logger.exception(f"Failed to send video for order {ext_id}: {video_url}")
-                await tg_client.send_message(
-                    chat_id,
-                    f"Произошла ошибка при отправке видео по заказу №{ext_id}.",
-                )
+            await tg_client.send_video_with_document(
+                chat_id,
+                video_url,
+                caption=f"Ваше видео по заказу №{ext_id} готово!",
+                order_id=ext_id,
+            )
         await StateService.set_waiting_answer_key(session, state, None)
         return False
     
@@ -256,17 +249,17 @@ async def _process_order_result(
     return False
 
 
-async def _find_order_by_email(email: str) -> Dict[str, Any] | None:
-    """Найти заказ по email во внешней MySQL базе."""
+async def _find_orders_by_email(email: str) -> List[Dict[str, Any]]:
+    """Найти все заказы по email во внешней MySQL базе."""
     try:
-        row = await mysql_client.fetch_one(
-            f"SELECT id, status, url_to_video FROM {settings.MYSQL_TABLE_NAME_PRODUCT_DATA} WHERE email=%s ORDER BY id DESC LIMIT 1",
+        rows = await mysql_client.fetch_all(
+            f"SELECT id, status, url_to_video FROM {settings.MYSQL_TABLE_NAME_PRODUCT_DATA} WHERE email=%s ORDER BY id DESC",
             (email,),
         )
-        return row
+        return rows or []
     except Exception:
-        logger.exception(f"Failed to find order by email: {email}")
-        return None
+        logger.exception(f"Failed to find orders by email: {email}")
+        return []
 
 
 async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
@@ -353,12 +346,77 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                     )
                     return
                 
-                # Ищем заказ по email
-                order_row = await _find_order_by_email(email)
+                # Ищем все заказы по email
+                orders = await _find_orders_by_email(email)
                 
-                # Обрабатываем результат поиска заказа
-                await _process_order_result(session, state, chat_id, order_row)
+                if not orders:
+                    # Заказы не найдены
+                    await _process_order_result(session, state, chat_id, None)
+                    return
+                
+                if len(orders) == 1:
+                    # Один заказ - обрабатываем сразу
+                    await _process_order_result(session, state, chat_id, orders[0])
+                    return
+                
+                # Несколько заказов - просим ввести ID
+                orders_list = "\n".join([f"• Заказ №{order['id']}" for order in orders])
+                message = (
+                    f"По вашему email найдено несколько заказов:\n\n"
+                    f"{orders_list}\n\n"
+                    f"Пожалуйста, введите номер (ID) нужного заказа.\n"
+                    f"Если вы не знаете номер заказа, напишите на почту {SUPPORT_EMAIL}"
+                )
+                await tg_client.send_message(chat_id, message)
+                await StateService.set_waiting_answer_key(session, state, "order_id")
+                # Сохраняем список заказов в состоянии через draft_answers_json
+                order_ids = [str(order['id']) for order in orders]
+                await StateService.set_draft_answer(session, state, "found_order_ids", ",".join(order_ids))
                 return
+            
+            # Обработка ввода ID заказа
+            if state.waiting_answer_key == "order_id":
+                try:
+                    order_id = int(text.strip())
+                    
+                    # Получаем список найденных заказов
+                    found_ids_str = StateService.get_draft_answers(state).get("found_order_ids", "")
+                    found_ids = [int(id_str) for id_str in found_ids_str.split(",") if id_str.strip()]
+                    
+                    if order_id not in found_ids:
+                        await tg_client.send_message(
+                            chat_id,
+                            f"Заказ №{order_id} не найден среди ваших заказов. Пожалуйста, введите правильный номер заказа или напишите на почту {SUPPORT_EMAIL}",
+                        )
+                        return
+                    
+                    # Ищем заказ по ID
+                    order_row = await _find_order_by_id(order_id)
+                    await StateService.clear_draft_answers(session, state)
+                    await _process_order_result(session, state, chat_id, order_row, order_id)
+                    return
+                except ValueError:
+                    # Пользователь ввел не число - возможно, это запрос в поддержку
+                    if "поддержк" in text.lower() or "support" in text.lower() or "help" in text.lower():
+                        await tg_client.send_message(
+                            chat_id,
+                            f"Обратитесь в техподдержку по email {SUPPORT_EMAIL}",
+                        )
+                        await StateService.set_waiting_answer_key(session, state, None)
+                        await StateService.clear_draft_answers(session, state)
+                        return
+                    await tg_client.send_message(
+                        chat_id,
+                        f"Пожалуйста, введите номер заказа (число) или напишите на почту {SUPPORT_EMAIL}",
+                    )
+                    return
+                except Exception:
+                    logger.exception(f"Error processing order_id input: {text}")
+                    await tg_client.send_message(
+                        chat_id,
+                        f"Произошла ошибка. Пожалуйста, попробуйте еще раз или напишите на почту {SUPPORT_EMAIL}",
+                    )
+                    return
 
             # Здесь можно добавить обработку других команд и сообщений
         except Exception as e:

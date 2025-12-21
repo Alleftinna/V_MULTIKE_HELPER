@@ -360,10 +360,11 @@ async def task_check_orders_readiness() -> None:
                     .first()
                 )
                 if st and video_url:
-                    await tg_client.send_video(
+                    await tg_client.send_video_with_document(
                         st.chat_id,
                         video_url,
                         caption=f"Ваше видео по заказу №{ext_id} готово!",
+                        order_id=ext_id,
                     )
                     # After delivering video, show first screen again
 
@@ -471,13 +472,14 @@ async def task_check_single_order(external_order_id: int, chat_id: int) -> None:
         if status_int == 7 or status_str == "7":
             video_url = row.get("url_to_video") or None
             if video_url:
-                await tg_client.send_video(
+                await tg_client.send_video_with_document(
                     chat_id,
                     video_url,
                     caption=f"Ваше видео по заказу №{external_order_id} готово!",
+                    order_id=external_order_id,
                 )
                 logger.info(
-                    f"Sent video to chat {chat_id} for order {external_order_id}"
+                    f"Sent video and document to chat {chat_id} for order {external_order_id}"
                 )
                 # Удаляем задачу из шедулера после успешной отправки
                 job_id = f"check_order_{external_order_id}_{chat_id}"
