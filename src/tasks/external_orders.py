@@ -460,13 +460,15 @@ async def task_check_single_order(external_order_id: int, chat_id: int) -> None:
             return
 
         status_val = row.get("status")
+        # Статус может быть строкой "111" или числом 111
+        status_str = str(status_val) if status_val is not None else None
         try:
             status_int = int(status_val) if status_val is not None else None
         except Exception:
             status_int = None
 
-        # Если статус = 7 (готово), отправляем видео и останавливаем задачу
-        if status_int == 7:
+        # Если статус = 111 (готово), отправляем видео и останавливаем задачу
+        if status_int == 111 or status_str == "111":
             video_url = row.get("url_to_video") or None
             if video_url:
                 await tg_client.send_video(

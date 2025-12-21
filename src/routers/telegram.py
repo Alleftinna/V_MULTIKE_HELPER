@@ -151,6 +151,9 @@ def _build_category_nav_row(
 
 
 EMAIL_REQUEST_MESSAGE = "Я помогу вам найти ваши видеопоздравления. Отправьте почту, на которую оформлялось поздравление:"
+SUPPORT_EMAIL = "info@ostrov-pozdravleniy.ru"
+ORDER_NOT_FOUND_MESSAGE = f"Заказ не найден. Свяжитесь с тех поддержкой по email {SUPPORT_EMAIL}"
+ORDER_ERROR_MESSAGE = f"Что то пошло не так. Свяжитесь с тех поддержкой по email {SUPPORT_EMAIL}"
 
 
 def _is_valid_email(email: str) -> bool:
@@ -170,6 +173,87 @@ async def _find_order_by_id(order_id: int) -> Dict[str, Any] | None:
     except Exception:
         logger.exception(f"Failed to find order by id: {order_id}")
         return None
+
+
+async def _process_order_result(
+    session: AsyncSession,
+    state: Any,
+    chat_id: int,
+    order_row: Dict[str, Any] | None,
+    order_id: int | None = None,
+) -> bool:
+    """Обработать результат поиска заказа.
+    
+    Returns:
+        True если нужно продолжить обработку (отправить запрос email), False если обработка завершена
+    """
+    if not order_row:
+        await tg_client.send_message(chat_id, ORDER_NOT_FOUND_MESSAGE)
+        await StateService.set_waiting_answer_key(session, state, None)
+        return False
+    
+    status_val = order_row.get("status")
+    # Статус может быть строкой "111" или числом 111
+    status_str = str(status_val) if status_val is not None else None
+    try:
+        status_int = int(status_val) if status_val is not None else None
+    except Exception:
+        status_int = None
+    
+    ext_id = order_row.get("id")
+    video_url = order_row.get("url_to_video")
+    
+    # Статус = "111" - готово, отдаем видео
+    if status_int == 111 or status_str == "111":
+        if video_url:
+            try:
+                await tg_client.send_video(
+                    chat_id,
+                    video_url,
+                    caption=f"Ваше видео по заказу №{ext_id} готово!",
+                )
+                logger.info(f"Video sent successfully for order {ext_id}")
+            except Exception:
+                logger.exception(f"Failed to send video for order {ext_id}: {video_url}")
+                await tg_client.send_message(
+                    chat_id,
+                    f"Произошла ошибка при отправке видео по заказу №{ext_id}.",
+                )
+        await StateService.set_waiting_answer_key(session, state, None)
+        return False
+    
+    # Статус = "7" - в очереди, ставим задачу на проверку
+    if status_int == 7 or status_str == "7":
+        await tg_client.send_message(
+            chat_id,
+            f"Заказ №{ext_id} найден, но видео еще не готово. Мы отправим вам видео, как только оно будет готово.",
+        )
+        # Добавляем задачу в шедулер для проверки этого заказа
+        scheduler.add_job(
+            task_check_single_order,
+            "interval",
+            minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
+            args=[ext_id, chat_id],
+            id=f"check_order_{ext_id}_{chat_id}",
+            replace_existing=True,
+        )
+        logger.info(f"Added scheduled job to check order {ext_id} for chat {chat_id}")
+        await StateService.set_waiting_answer_key(session, state, None)
+        return False
+    
+    # Статус = "8" - ошибка
+    if status_int == 8 or status_str == "8":
+        await tg_client.send_message(chat_id, ORDER_ERROR_MESSAGE)
+        await StateService.set_waiting_answer_key(session, state, None)
+        return False
+    
+    # Другие статусы - сообщаем о неизвестном статусе
+    await tg_client.send_message(
+        chat_id,
+        f"Заказ №{ext_id} найден, но его статус: {status_val}. {ORDER_ERROR_MESSAGE}",
+    )
+    await StateService.set_waiting_answer_key(session, state, None)
+    return False
 
 
 async def _find_order_by_email(email: str) -> Dict[str, Any] | None:
@@ -227,59 +311,14 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                         # Ищем заказ в MySQL базе
                         order_row = await _find_order_by_id(order_id)
                         
-                        if not order_row:
-                            await tg_client.send_message(
-                                chat_id,
-                                f"Заказ №{order_id} не найден. Мы отправим вам видео, как только оно будет готово.",
-                            )
-                            # Добавляем задачу в шедулер для проверки этого заказа
-                            scheduler.add_job(
-                                task_check_single_order,
-                                "interval",
-                                minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
-                                args=[order_id, chat_id],
-                                id=f"check_order_{order_id}_{chat_id}",
-                                replace_existing=True,
-                            )
-                            logger.info(f"Added scheduled job to check order {order_id} for chat {chat_id}")
-                            # Отправляем запрос email
-                            await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
-                            await StateService.set_waiting_answer_key(session, state, "email")
+                        # Обрабатываем результат поиска заказа
+                        should_continue = await _process_order_result(
+                            session, state, chat_id, order_row, order_id
+                        )
+                        
+                        # Если обработка завершена (заказ обработан), не запрашиваем email
+                        if not should_continue:
                             return
-                        
-                        video_url = order_row.get("url_to_video")
-                        ext_id = order_row.get("id")
-                        
-                        # Если видео готово, отправляем его
-                        if video_url:
-                            try:
-                                await tg_client.send_video(
-                                    chat_id,
-                                    video_url,
-                                    caption=f"Ваше видео по заказу №{ext_id} готово!",
-                                )
-                                logger.info(f"Video sent successfully for order {ext_id}")
-                            except Exception:
-                                logger.exception(f"Failed to send video for order {ext_id}: {video_url}")
-                                await tg_client.send_message(
-                                    chat_id,
-                                    f"Произошла ошибка при отправке видео по заказу №{ext_id}.",
-                                )
-                        else:
-                            await tg_client.send_message(
-                                chat_id,
-                                f"Заказ №{ext_id} найден, но видео еще не готово. Мы отправим вам видео, как только оно будет готово.",
-                            )
-                            # Добавляем задачу в шедулер для проверки этого заказа
-                            scheduler.add_job(
-                                task_check_single_order,
-                                "interval",
-                                minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
-                                args=[ext_id, chat_id],
-                                id=f"check_order_{ext_id}_{chat_id}",
-                                replace_existing=True,
-                            )
-                            logger.info(f"Added scheduled job to check order {ext_id} for chat {chat_id}")
                         
                         # Отправляем запрос email
                         await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
@@ -317,57 +356,8 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 # Ищем заказ по email
                 order_row = await _find_order_by_email(email)
                 
-                if not order_row:
-                    await tg_client.send_message(
-                        chat_id,
-                        f"Заказ с email {email} не найден. Пожалуйста, проверьте правильность email и попробуйте еще раз.",
-                    )
-                    await StateService.set_waiting_answer_key(session, state, "email")
-                    return
-                
-                status_val = order_row.get("status")
-                try:
-                    status_int = int(status_val) if status_val is not None else None
-                except Exception:
-                    status_int = None
-                
-                ext_id = order_row.get("id")
-                video_url = order_row.get("url_to_video")
-                
-                # Случай 3: Статус = "1" (в очереди)
-                if status_int == 1:
-                    await tg_client.send_message(
-                        chat_id,
-                        f"Заказ №{ext_id} находится в очереди на обработку. Мы отправим вам видео, как только оно будет готово.",
-                    )
-                    # Добавляем задачу в шедулер для проверки этого заказа
-                    scheduler.add_job(
-                        task_check_single_order,
-                        "interval",
-                        minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
-                        args=[ext_id, chat_id],
-                        id=f"check_order_{ext_id}_{chat_id}",
-                        replace_existing=True,
-                    )
-                    await StateService.set_waiting_answer_key(session, state, None)
-                    return
-                
-                # Случай 4: Статус = "7" (готово)
-                if status_int == 7 and video_url:
-                    await tg_client.send_video(
-                        chat_id,
-                        video_url,
-                        caption=f"Ваше видео по заказу №{ext_id} готово!",
-                    )
-                    await StateService.set_waiting_answer_key(session, state, None)
-                    return
-                
-                # Другие статусы
-                await tg_client.send_message(
-                    chat_id,
-                    f"Заказ №{ext_id} найден, но его статус: {status_val}. Обратитесь в поддержку для уточнения.",
-                )
-                await StateService.set_waiting_answer_key(session, state, None)
+                # Обрабатываем результат поиска заказа
+                await _process_order_result(session, state, chat_id, order_row)
                 return
 
             # Здесь можно добавить обработку других команд и сообщений
