@@ -12,8 +12,8 @@ services:
       - .env
     environment:
       - TZ=Europe/Moscow
-    depends_on:
-      - db
+    # depends_on:
+    #   - db
     logging:
       driver: json-file
       options:
