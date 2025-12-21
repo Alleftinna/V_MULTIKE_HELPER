@@ -185,6 +185,8 @@ class TelegramClient:
         order_id: int | None = None,
     ) -> None:
         """Отправить видео с инструкцией в подписи."""
+        from src.routers.telegram import EMAIL_REQUEST_MESSAGE
+        
         VIDEO_FORMAT_HELP_MESSAGE = (
             "Если у вас не открывается видео или воспроизводится в искаженном формате, "
             "сохраните его на устройство и воспроизведите через проигрыватель телефона"
@@ -192,6 +194,10 @@ class TelegramClient:
         
         # Добавляем инструкцию к подписи видео
         full_caption = f"{caption}\n\n{VIDEO_FORMAT_HELP_MESSAGE}"
+        
+        # Добавляем запрос email в конец, если его там еще нет
+        if EMAIL_REQUEST_MESSAGE not in full_caption:
+            full_caption = f"{full_caption}\n\n{EMAIL_REQUEST_MESSAGE}"
         
         try:
             # Отправляем как видео с инструкцией в подписи
