@@ -159,6 +159,19 @@ def _is_valid_email(email: str) -> bool:
     return bool(re.match(pattern, email))
 
 
+async def _find_order_by_id(order_id: int) -> Dict[str, Any] | None:
+    """Найти заказ по ID во внешней MySQL базе."""
+    try:
+        row = await mysql_client.fetch_one(
+            f"SELECT id, status, url_to_video FROM {settings.MYSQL_TABLE_NAME_PRODUCT_DATA} WHERE id=%s",
+            (order_id,),
+        )
+        return row
+    except Exception:
+        logger.exception(f"Failed to find order by id: {order_id}")
+        return None
+
+
 async def _find_order_by_email(email: str) -> Dict[str, Any] | None:
     """Найти заказ по email во внешней MySQL базе."""
     try:
@@ -204,34 +217,63 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 parts = text.split(maxsplit=1)
                 start_param: str | None = parts[1] if len(parts) > 1 else None
                 
-                # Случай 1: /start с параметром (видео URL)
-                if start_param and start_param.startswith("http"):
-                    video_url = start_param
-                    # Извлекаем external_order_id из URL, если возможно
-                    # Формат: https://vmultvideos.s3.yandexcloud.net/999.mp4 -> 999
-                    ext_id = None
+                # Случай 1: /start с параметром (ID заказа в MySQL)
+                if start_param:
                     try:
-                        # Пытаемся извлечь ID из имени файла
-                        match = re.search(r'/(\d+)\.mp4', video_url)
-                        if match:
-                            ext_id = int(match.group(1))
+                        # Пытаемся преобразовать параметр в ID заказа
+                        order_id = int(start_param.strip())
+                        logger.info(f"Looking for order with id: {order_id}")
+                        
+                        # Ищем заказ в MySQL базе
+                        order_row = await _find_order_by_id(order_id)
+                        
+                        if not order_row:
+                            await tg_client.send_message(
+                                chat_id,
+                                f"Заказ №{order_id} не найден.",
+                            )
+                            # Отправляем запрос email
+                            await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                            await StateService.set_waiting_answer_key(session, state, "email")
+                            return
+                        
+                        video_url = order_row.get("url_to_video")
+                        ext_id = order_row.get("id")
+                        
+                        # Если видео готово, отправляем его
+                        if video_url:
+                            try:
+                                await tg_client.send_video(
+                                    chat_id,
+                                    video_url,
+                                    caption=f"Ваше видео по заказу №{ext_id} готово!",
+                                )
+                                logger.info(f"Video sent successfully for order {ext_id}")
+                            except Exception:
+                                logger.exception(f"Failed to send video for order {ext_id}: {video_url}")
+                                await tg_client.send_message(
+                                    chat_id,
+                                    f"Произошла ошибка при отправке видео по заказу №{ext_id}.",
+                                )
+                        else:
+                            await tg_client.send_message(
+                                chat_id,
+                                f"Заказ №{ext_id} найден, но видео еще не готово.",
+                            )
+                        
+                        # Отправляем запрос email
+                        await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                        await StateService.set_waiting_answer_key(session, state, "email")
+                        return
+                    except ValueError:
+                        # Параметр не является числом, обрабатываем как обычный /start
+                        logger.info(f"Start param '{start_param}' is not a valid order ID, treating as regular /start")
                     except Exception:
-                        pass
-                    
-                    # Отправляем видео
-                    try:
-                        await tg_client.send_video(
-                            chat_id,
-                            video_url,
-                            caption=f"Ваше видео по заказу №{ext_id} готово!" if ext_id else "Ваше видео готово!",
-                        )
-                    except Exception:
-                        logger.exception(f"Failed to send video from start param: {video_url}")
-                    
-                    # Отправляем запрос email
-                    await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
-                    await StateService.set_waiting_answer_key(session, state, "email")
-                    return
+                        logger.exception(f"Error processing start param: {start_param}")
+                        # В случае ошибки отправляем запрос email
+                        await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                        await StateService.set_waiting_answer_key(session, state, "email")
+                        return
                 
                 # Случай 2: /start без параметров
                 logger.info(f"Sending email request message to chat {chat_id}")
