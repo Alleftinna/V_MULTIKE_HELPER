@@ -322,6 +322,102 @@ async def _find_orders_by_email(email: str) -> List[Dict[str, Any]]:
         return []
 
 
+async def _find_orders_by_oldid(oldid: str) -> List[Dict[str, Any]]:
+    """Найти все заказы по oldId во внешней MySQL базе."""
+    try:
+        rows = await mysql_client.fetch_all(
+            f"SELECT id, status, url_to_video FROM {settings.MYSQL_TABLE_NAME_PRODUCT_DATA} WHERE oldId=%s ORDER BY id DESC",
+            (oldid,),
+        )
+        return rows or []
+    except Exception:
+        logger.exception(f"Failed to find orders by oldId: {oldid}")
+        return []
+
+
+async def _process_orders_by_oldid(
+    session: AsyncSession,
+    state: Any,
+    chat_id: int,
+    orders: List[Dict[str, Any]],
+) -> None:
+    """Обработать список заказов по oldId - отдавать готовые сразу, для неготовых создать задачи на проверку."""
+    if not orders:
+        await _send_message_with_email_request(chat_id, ORDER_NOT_FOUND_BY_ID_MESSAGE)
+        await StateService.set_waiting_answer_key(session, state, None)
+        return
+    
+    ready_orders = []
+    pending_orders = []
+    error_orders = []
+    
+    for order_row in orders:
+        status_val = order_row.get("status")
+        status_str = str(status_val) if status_val is not None else None
+        try:
+            status_int = int(status_val) if status_val is not None else None
+        except Exception:
+            status_int = None
+        
+        ext_id = order_row.get("id")
+        
+        if status_int == 7 or status_str == "7":
+            # Готово - добавим в список готовых
+            ready_orders.append(order_row)
+        elif status_int == 111 or status_str == "111":
+            # Не готово - добавим в список ожидающих
+            pending_orders.append(order_row)
+        elif status_int == 8 or status_str == "8":
+            # Ошибка
+            error_orders.append(order_row)
+    
+    # Отправляем готовые заказы сразу
+    for order_row in ready_orders:
+        ext_id = order_row.get("id")
+        video_url = order_row.get("url_to_video")
+        if video_url:
+            await tg_client.send_video_with_document(
+                chat_id,
+                video_url,
+                caption=f"Ваше видео №{ext_id} готово!",
+                order_id=ext_id,
+            )
+    
+    # Для неготовых заказов создаем задачи на проверку
+    for order_row in pending_orders:
+        ext_id = order_row.get("id")
+        scheduler.add_job(
+            task_check_single_order,
+            "interval",
+            minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
+            args=[ext_id, chat_id],
+            id=f"check_order_{ext_id}_{chat_id}",
+            replace_existing=True,
+        )
+        logger.info(f"Added scheduled job to check order {ext_id} for chat {chat_id}")
+    
+    # Формируем сообщение о результатах
+    messages = []
+    
+    if ready_orders:
+        ready_count = len(ready_orders)
+        messages.append(f"✅ Найдено готовых видео: {ready_count}. Отправляю...")
+    
+    if pending_orders:
+        pending_count = len(pending_orders)
+        messages.append(f"⏳ Найдено заказов в обработке: {pending_count}. Отправим видео, как только они будут готовы.")
+    
+    if error_orders:
+        error_count = len(error_orders)
+        messages.append(f"❌ Найдено заказов с ошибками: {error_count}.")
+    
+    if messages:
+        message = "\n".join(messages)
+        await tg_client.send_message(chat_id, message)
+    
+    await StateService.set_waiting_answer_key(session, state, None)
+
+
 async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
     if "callback_query" in payload:
         cq = payload["callback_query"]
@@ -354,11 +450,32 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                 parts = text.split(maxsplit=1)
                 start_param: str | None = parts[1] if len(parts) > 1 else None
                 
-                # Случай 1: /start с параметром (ID заказа в MySQL)
+                # Случай 1: /start с параметром
                 if start_param:
+                    start_param = start_param.strip()
+                    
+                    # Проверяем префикс oldid_
+                    if start_param.startswith("oldid_"):
+                        oldid_value = start_param[6:]  # Убираем префикс "oldid_"
+                        if oldid_value:
+                            logger.info(f"Looking for orders with oldId: {oldid_value}")
+                            
+                            # Отправляем сообщение о начале поиска
+                            await tg_client.send_message(chat_id, SEARCHING_MESSAGE)
+                            
+                            # Ищем все заказы с указанным oldId
+                            orders = await _find_orders_by_oldid(oldid_value)
+                            
+                            # Обрабатываем найденные заказы
+                            await _process_orders_by_oldid(session, state, chat_id, orders)
+                            return
+                        else:
+                            logger.warning(f"Empty oldId value in start param: {start_param}")
+                    
+                    # Пытаемся обработать как ID заказа
                     try:
                         # Пытаемся преобразовать параметр в ID заказа
-                        order_id = int(start_param.strip())
+                        order_id = int(start_param)
                         logger.info(f"Looking for order with id: {order_id}")
                         
                         # Отправляем сообщение о начале поиска
