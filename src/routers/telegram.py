@@ -158,6 +158,26 @@ ORDER_ERROR_MESSAGE = f"Что то пошло не так. Свяжитесь �
 SEARCHING_MESSAGE = "Уже ищу ваши видео, ожидайте."
 
 
+def _get_email_request_keyboard() -> Dict[str, Any] | None:
+    """Создать inline keyboard с кнопкой для запроса email."""
+    button_text = settings.TELEGRAM_EMAIL_REQUEST_BUTTON_TEXT
+    button_url = settings.TELEGRAM_EMAIL_REQUEST_BUTTON_URL
+    
+    if not button_url:
+        return None
+    
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": button_text,
+                    "url": button_url,
+                }
+            ]
+        ]
+    }
+
+
 async def _send_message_with_email_request(
     chat_id: int,
     text: str,
@@ -175,7 +195,8 @@ async def _send_message_with_email_request(
     
     # Отправляем запрос email отдельным сообщением, если его нет в тексте
     if EMAIL_REQUEST_MESSAGE not in text:
-        await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+        email_keyboard = _get_email_request_keyboard()
+        await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE, reply_markup=email_keyboard)
     
     return result
 
@@ -494,7 +515,8 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                             return
                         
                         # Отправляем запрос email
-                        await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                        email_keyboard = _get_email_request_keyboard()
+                        await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE, reply_markup=email_keyboard)
                         await StateService.set_waiting_answer_key(session, state, "email")
                         return
                     except ValueError:
@@ -503,13 +525,15 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                     except Exception:
                         logger.exception(f"Error processing start param: {start_param}")
                         # В случае ошибки отправляем запрос email
-                        await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                        email_keyboard = _get_email_request_keyboard()
+                        await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE, reply_markup=email_keyboard)
                         await StateService.set_waiting_answer_key(session, state, "email")
                         return
                 
                 # Случай 2: /start без параметров
                 logger.info(f"Sending email request message to chat {chat_id}")
-                await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                email_keyboard = _get_email_request_keyboard()
+                await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE, reply_markup=email_keyboard)
                 await StateService.set_waiting_answer_key(session, state, "email")
                 logger.info(f"Email request sent successfully to chat {chat_id}")
                 return
@@ -647,7 +671,8 @@ async def handle_update(session: AsyncSession, payload: Dict[str, Any]) -> None:
                     return
                 else:
                     # Email не найден - отправляем стартовое сообщение
-                    await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+                    email_keyboard = _get_email_request_keyboard()
+                    await tg_client.send_message(chat_id, EMAIL_REQUEST_MESSAGE, reply_markup=email_keyboard)
                     await StateService.set_waiting_answer_key(session, state, "email")
                     return
 

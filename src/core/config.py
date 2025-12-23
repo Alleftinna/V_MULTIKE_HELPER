@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     TELEGRAM_WEBHOOK_SECRET: str = ""
     TELEGRAM_POLLING_ENABLED: bool = True
     TELEGRAM_LONG_POLL_TIMEOUT: int = 30
+    # Кнопка в сообщении запроса email
+    TELEGRAM_EMAIL_REQUEST_BUTTON_TEXT: str = "Поздравления для взрослых. Заказать."
+    TELEGRAM_EMAIL_REQUEST_BUTTON_URL: str = "https://t.me/Ostrov_pozdravleniy_bot"  # Ссылка на бота (например, https://t.me/botname?start=...)
 
     # Screen buttons layout
     SCREEN_ROW_LEN: int = 3

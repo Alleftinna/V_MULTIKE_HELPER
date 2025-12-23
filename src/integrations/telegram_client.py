@@ -205,8 +205,9 @@ class TelegramClient:
             logger.info(f"Video sent successfully to chat {chat_id} for order {order_id}")
             
             # Отправляем запрос email отдельным сообщением
-            from src.routers.telegram import EMAIL_REQUEST_MESSAGE
-            await self.send_message(chat_id, EMAIL_REQUEST_MESSAGE)
+            from src.routers.telegram import EMAIL_REQUEST_MESSAGE, _get_email_request_keyboard
+            email_keyboard = _get_email_request_keyboard()
+            await self.send_message(chat_id, EMAIL_REQUEST_MESSAGE, reply_markup=email_keyboard)
         except Exception:
             logger.exception(f"Failed to send video to chat {chat_id} for order {order_id}")
 
