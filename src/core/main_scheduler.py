@@ -7,12 +7,12 @@ scheduler = AsyncIOScheduler()
 
 
 async def set_jobs():
-    scheduler.add_job(
-        task_check_single_order,
-        "interval",
-        minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
-        id="check_orders_readiness",
-    )
+    # scheduler.add_job(
+    #     task_check_single_order,
+    #     "interval",
+    #     minutes=settings.CHECK_ORDERS_READINESS_INTERVAL,
+    #     id="check_orders_readiness",
+    # )
     scheduler.start()
 
 
