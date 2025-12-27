@@ -211,6 +211,51 @@ class TelegramClient:
         except Exception:
             logger.exception(f"Failed to send video to chat {chat_id} for order {order_id}")
 
+    async def _proxy_video_upload(
+        self,
+        chat_id: int,
+        video_url: str,
+        caption: str | None = None,
+        reply_markup: Dict[str, Any] | None = None,
+        parse_mode: str = "HTML",
+    ) -> Dict[str, Any]:
+        """Проксировать видео: скачать и загрузить через multipart/form-data."""
+        logger.info(f"Proxying video upload for chat {chat_id} from {video_url}")
+        try:
+            # Скачиваем видео
+            dr = await self._client.get(video_url, follow_redirects=True, timeout=300.0)
+            dr.raise_for_status()
+            data = dr.content
+            
+            # Формируем multipart/form-data запрос
+            form = {"chat_id": str(chat_id)}
+            if caption:
+                form["caption"] = caption
+            if parse_mode:
+                form["parse_mode"] = parse_mode
+            if reply_markup:
+                form["reply_markup"] = _json.dumps(reply_markup)
+            
+            # Определяем MIME тип по расширению или используем по умолчанию
+            mime_type = "video/mp4"
+            if video_url.lower().endswith(".webm"):
+                mime_type = "video/webm"
+            elif video_url.lower().endswith(".mov"):
+                mime_type = "video/quicktime"
+            
+            files = {"video": ("video.mp4", io.BytesIO(data), mime_type)}
+            rr = await self._client.post(
+                f"{self.base_url}/sendVideo", data=form, files=files, timeout=300.0
+            )
+            rr.raise_for_status()
+            logger.info(
+                f"Proxied video upload successful for chat {chat_id}, size: {len(data)} bytes"
+            )
+            return rr.json()
+        except Exception:
+            logger.exception(f"Failed to proxy video upload for chat {chat_id}")
+            raise
+
     async def send_video(
         self,
         chat_id: int,
@@ -219,6 +264,13 @@ class TelegramClient:
         reply_markup: Dict[str, Any] | None = None,
         parse_mode: str = "HTML",
     ) -> Dict[str, Any]:
+        # Если включено проксирование, всегда проксируем через бота
+        if settings.TELEGRAM_PROXY_VIDEOS:
+            return await self._proxy_video_upload(
+                chat_id, video_url, caption, reply_markup, parse_mode
+            )
+        
+        # Иначе пытаемся отправить по прямой ссылке
         payload: Dict[str, Any] = {"chat_id": chat_id, "video": video_url}
         if caption:
             payload["caption"] = caption
@@ -235,28 +287,12 @@ class TelegramClient:
         except httpx.HTTPStatusError as exc:
             if exc.response is not None and exc.response.status_code == 400:
                 # Fallback: download and upload as file (proxy behavior)
-                try:
-                    dr = await self._client.get(video_url, follow_redirects=True)
-                    dr.raise_for_status()
-                    data = dr.content
-                    form = {"chat_id": str(chat_id)}
-                    if caption:
-                        form["caption"] = caption
-                        form["parse_mode"] = parse_mode
-                    if reply_markup:
-                        form["reply_markup"] = _json.dumps(reply_markup)
-                    files = {"video": ("video.mp4", io.BytesIO(data), "video/mp4")}
-                    rr = await self._client.post(
-                        f"{self.base_url}/sendVideo", data=form, files=files
-                    )
-                    rr.raise_for_status()
-                    logger.warning(
-                        f"sendVideo by URL failed with 400. Uploaded as file for chat {chat_id}"
-                    )
-                    return rr.json()
-                except Exception:
-                    logger.exception("Fallback to upload-as-file failed")
-                    raise
+                logger.warning(
+                    f"sendVideo by URL failed with 400. Falling back to proxy upload for chat {chat_id}"
+                )
+                return await self._proxy_video_upload(
+                    chat_id, video_url, caption, reply_markup, parse_mode
+                )
             # Re-raise for non-400 errors
             raise
 
