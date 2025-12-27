@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     # Кнопка в сообщении запроса email
     TELEGRAM_EMAIL_REQUEST_BUTTON_TEXT: str = "Поздравления для взрослых. Заказать."
     TELEGRAM_EMAIL_REQUEST_BUTTON_URL: str = "https://t.me/Ostrov_pozdravleniy_bot"  # Ссылка на бота (например, https://t.me/botname?start=...)
+    # Проксирование видео через бота (скачивание и загрузка через multipart вместо прямой ссылки)
+    TELEGRAM_PROXY_VIDEOS: bool = True  # Для теста: всегда проксировать видео через бота
 
     # Screen buttons layout
     SCREEN_ROW_LEN: int = 3
